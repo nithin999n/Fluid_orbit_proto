@@ -1,15 +1,17 @@
 """
-Scraping Service with Fashion Retailers + SerpAPI + Web Crawler Fallback.
+Scraping Service - Product Listing Page Scraper.
+
+This service scrapes product LISTING pages (not search results) from fashion retailers.
+It discovers all available products and indexes them to the database.
 """
 
 import asyncio
-import httpx
 from curl_cffi.requests import AsyncSession
 import random
 import re
 from bs4 import BeautifulSoup
 from typing import List, Dict, Any, Optional, Tuple
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 from datetime import datetime
 from app.config import get_settings
 import logging
@@ -34,333 +36,524 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
 ]
 
-# Comprehensive Fashion Retailers List
+# Fashion Retailers with PRODUCT LISTING pages (not search)
+# Each retailer has category-based listing URLs
 FASHION_RETAILERS = {
-    "express": {"name": "Express", "domain": "express.com", "search_url": "https://www.express.com/s/{query}"},
-    "urban_outfitters": {"name": "Urban Outfitters", "domain": "urbanoutfitters.com", "search_url": "https://www.urbanoutfitters.com/search?q={query}"},
-    "old_navy": {"name": "Old Navy", "domain": "oldnavy.gap.com", "search_url": "https://oldnavy.gap.com/browse/search.do?searchText={query}"},
-    "asos": {"name": "ASOS", "domain": "asos.com", "search_url": "https://www.asos.com/us/search/?q={query}"},
-    "us_polo": {"name": "U.S. Polo Assn.", "domain": "uspoloassn.com", "search_url": "https://uspoloassn.com/search?q={query}"},
-    "garage": {"name": "Garage", "domain": "garageclothing.com", "search_url": "https://www.garageclothing.com/us/search?q={query}"},
-    "banana_factory": {"name": "Banana Republic Factory", "domain": "bananarepublicfactory.gapfactory.com", "search_url": "https://bananarepublicfactory.gapfactory.com/browse/search.do?searchText={query}"},
-    "hm": {"name": "H&M", "domain": "hm.com", "search_url": "https://www2.hm.com/en_us/search-results.html?q={query}"},
-    "abercrombie": {"name": "Abercrombie & Fitch", "domain": "abercrombie.com", "search_url": "https://www.abercrombie.com/shop/us/search?searchTerm={query}"},
-    "edikted": {"name": "Edikted", "domain": "edikted.com", "search_url": "https://edikted.com/search?q={query}"},
-    "hollister": {"name": "Hollister", "domain": "hollisterco.com", "search_url": "https://www.hollisterco.com/shop/us/search?searchTerm={query}"},
-    "altard_state": {"name": "Altar'd State", "domain": "altardstate.com", "search_url": "https://www.altardstate.com/search?q={query}"},
-    "american_eagle": {"name": "American Eagle", "domain": "ae.com", "search_url": "https://www.ae.com/us/en/search/{query}"},
-    "macys": {"name": "Macy's", "domain": "macys.com", "search_url": "https://www.macys.com/shop/featured/{query}"},
-    "nordstrom": {"name": "Nordstrom", "domain": "nordstrom.com", "search_url": "https://www.nordstrom.com/sr?keyword={query}"},
-    "saks": {"name": "Saks Fifth Avenue", "domain": "saksfifthavenue.com", "search_url": "https://www.saksfifthavenue.com/search?q={query}"},
-    "uniqlo": {"name": "UNIQLO", "domain": "uniqlo.com", "search_url": "https://www.uniqlo.com/us/en/search?q={query}"},
-    "saks_off": {"name": "Saks OFF 5TH", "domain": "saksoff5th.com", "search_url": "https://www.saksoff5th.com/search?q={query}"},
-    "reformation": {"name": "Reformation", "domain": "thereformation.com", "search_url": "https://www.thereformation.com/search?q={query}"},
-    "everlane": {"name": "Everlane", "domain": "everlane.com", "search_url": "https://www.everlane.com/search?q={query}"},
-    "jcrew": {"name": "J.Crew", "domain": "jcrew.com", "search_url": "https://www.jcrew.com/search?q={query}"},
-    "madewell": {"name": "Madewell", "domain": "madewell.com", "search_url": "https://www.madewell.com/search?q={query}"},
-    "anthropologie": {"name": "Anthropologie", "domain": "anthropologie.com", "search_url": "https://www.anthropologie.com/search?q={query}"},
-    "eloquii": {"name": "ELOQUII", "domain": "eloquii.com", "search_url": "https://www.eloquii.com/search?q={query}"},
-    "girlfriend": {"name": "Girlfriend Collective", "domain": "girlfriend.com", "search_url": "https://girlfriend.com/search?q={query}"},
-    "lululemon": {"name": "Lululemon", "domain": "shop.lululemon.com", "search_url": "https://shop.lululemon.com/search?Ntt={query}"},
-    "aloyoga": {"name": "Alo Yoga", "domain": "aloyoga.com", "search_url": "https://www.aloyoga.com/search?q={query}"},
-    "bandit": {"name": "Bandit Running", "domain": "banditrunning.com", "search_url": "https://banditrunning.com/search?q={query}"},
-    "carbon38": {"name": "Carbon38", "domain": "carbon38.com", "search_url": "https://carbon38.com/search?q={query}"},
-    "pistola": {"name": "Pistola Denim", "domain": "pistoladenim.com", "search_url": "https://pistoladenim.com/search?q={query}"},
-    "frankie": {"name": "The Frankie Shop", "domain": "thefrankieshop.com", "search_url": "https://thefrankieshop.com/search?q={query}"},
-    "aritzia": {"name": "Aritzia", "domain": "aritzia.com", "search_url": "https://www.aritzia.com/us/en/search?q={query}"},
-    "shopbop": {"name": "Shopbop", "domain": "shopbop.com", "search_url": "https://www.shopbop.com/s?keywords={query}"},
-    "wolf_badger": {"name": "Wolf & Badger", "domain": "wolfandbadger.com", "search_url": "https://www.wolfandbadger.com/us/search/?q={query}"},
-    "revolve": {"name": "Revolve", "domain": "revolve.com", "search_url": "https://www.revolve.com/r/search?q={query}"},
-    "farfetch": {"name": "Farfetch", "domain": "farfetch.com", "search_url": "https://www.farfetch.com/shopping/women/search/items.aspx?q={query}"},
-    "sustainable": {"name": "Sustainable", "domain": "thereformation.com", "search_url": "https://www.thereformation.com/search?q={query}"},
+    "hm": {
+        "name": "H&M",
+        "domain": "hm.com",
+        "listing_urls": [
+            "https://www2.hm.com/en_us/men/products/view-all.html",
+            "https://www2.hm.com/en_us/women/products/view-all.html",
+            "https://www2.hm.com/en_us/men/products/t-shirts-tank-tops.html",
+            "https://www2.hm.com/en_us/men/products/jeans.html",
+            "https://www2.hm.com/en_us/women/products/dresses.html",
+            "https://www2.hm.com/en_us/women/products/tops.html",
+        ],
+    },
+    "asos": {
+        "name": "ASOS",
+        "domain": "asos.com",
+        "listing_urls": [
+            "https://www.asos.com/us/men/new-in/new-in-clothing/cat/?cid=6993",
+            "https://www.asos.com/us/women/new-in/new-in-clothing/cat/?cid=2623",
+            "https://www.asos.com/us/men/t-shirts-vests/cat/?cid=7616",
+            "https://www.asos.com/us/men/jeans/cat/?cid=4208",
+            "https://www.asos.com/us/women/dresses/cat/?cid=8799",
+        ],
+    },
+    "nordstrom": {
+        "name": "Nordstrom",
+        "domain": "nordstrom.com",
+        "listing_urls": [
+            "https://www.nordstrom.com/browse/men/clothing",
+            "https://www.nordstrom.com/browse/women/clothing",
+            "https://www.nordstrom.com/browse/men/clothing/t-shirts",
+            "https://www.nordstrom.com/browse/men/clothing/jeans",
+            "https://www.nordstrom.com/browse/women/clothing/dresses",
+        ],
+    },
+    "uniqlo": {
+        "name": "UNIQLO",
+        "domain": "uniqlo.com",
+        "listing_urls": [
+            "https://www.uniqlo.com/us/en/men/tops/t-shirts",
+            "https://www.uniqlo.com/us/en/men/bottoms/jeans",
+            "https://www.uniqlo.com/us/en/women/tops",
+            "https://www.uniqlo.com/us/en/women/dresses-jumpsuits",
+            "https://www.uniqlo.com/us/en/men/outerwear",
+        ],
+    },
+    "zara": {
+        "name": "Zara",
+        "domain": "zara.com",
+        "listing_urls": [
+            "https://www.zara.com/us/en/man-shirts-l737.html",
+            "https://www.zara.com/us/en/man-jeans-l659.html",
+            "https://www.zara.com/us/en/woman-dresses-l1066.html",
+            "https://www.zara.com/us/en/woman-tops-l1217.html",
+        ],
+    },
+    "macys": {
+        "name": "Macy's",
+        "domain": "macys.com",
+        "listing_urls": [
+            "https://www.macys.com/shop/mens-clothing/mens-t-shirts",
+            "https://www.macys.com/shop/mens-clothing/mens-jeans",
+            "https://www.macys.com/shop/womens-clothing/womens-dresses",
+            "https://www.macys.com/shop/womens-clothing/womens-tops",
+        ],
+    },
+    "express": {
+        "name": "Express",
+        "domain": "express.com",
+        "listing_urls": [
+            "https://www.express.com/mens-clothing/tops/t-shirts-and-tanks/",
+            "https://www.express.com/mens-clothing/jeans/",
+            "https://www.express.com/womens-clothing/dresses/",
+            "https://www.express.com/womens-clothing/tops/",
+        ],
+    },
+    "gap": {
+        "name": "Gap",
+        "domain": "gap.com",
+        "listing_urls": [
+            "https://www.gap.com/browse/category.do?cid=5225",  # Men's T-shirts
+            "https://www.gap.com/browse/category.do?cid=6998",  # Men's Jeans
+            "https://www.gap.com/browse/category.do?cid=8792",  # Women's Dresses
+            "https://www.gap.com/browse/category.do?cid=5736",  # Women's Tops
+        ],
+    },
+    "old_navy": {
+        "name": "Old Navy",
+        "domain": "oldnavy.gap.com",
+        "listing_urls": [
+            "https://oldnavy.gap.com/browse/category.do?cid=1128487",  # Men's Graphic Tees
+            "https://oldnavy.gap.com/browse/category.do?cid=1128516",  # Men's Jeans
+            "https://oldnavy.gap.com/browse/category.do?cid=1128496",  # Women's Dresses
+        ],
+    },
+    "abercrombie": {
+        "name": "Abercrombie & Fitch",
+        "domain": "abercrombie.com",
+        "listing_urls": [
+            "https://www.abercrombie.com/shop/us/mens-tees-and-henleys",
+            "https://www.abercrombie.com/shop/us/mens-jeans",
+            "https://www.abercrombie.com/shop/us/womens-dresses",
+            "https://www.abercrombie.com/shop/us/womens-tops",
+        ],
+    },
+    "hollister": {
+        "name": "Hollister",
+        "domain": "hollisterco.com",
+        "listing_urls": [
+            "https://www.hollisterco.com/shop/us/guys-graphic-tees",
+            "https://www.hollisterco.com/shop/us/guys-jeans",
+            "https://www.hollisterco.com/shop/us/girls-dresses-rompers",
+        ],
+    },
+    "american_eagle": {
+        "name": "American Eagle",
+        "domain": "ae.com",
+        "listing_urls": [
+            "https://www.ae.com/us/en/c/men/tops/t-shirts/cat6430041",
+            "https://www.ae.com/us/en/c/men/bottoms/jeans/cat6430048",
+            "https://www.ae.com/us/en/c/women/dresses-jumpsuits/cat7010087",
+        ],
+    },
+    "lululemon": {
+        "name": "Lululemon",
+        "domain": "shop.lululemon.com",
+        "listing_urls": [
+            "https://shop.lululemon.com/c/men-tops/_/N-8s5",
+            "https://shop.lululemon.com/c/womens-leggings/_/N-8r6",
+            "https://shop.lululemon.com/c/women-tops/_/N-8s7",
+        ],
+    },
+    "everlane": {
+        "name": "Everlane",
+        "domain": "everlane.com",
+        "listing_urls": [
+            "https://www.everlane.com/collections/mens-tees",
+            "https://www.everlane.com/collections/mens-jeans",
+            "https://www.everlane.com/collections/womens-dresses",
+            "https://www.everlane.com/collections/womens-tops",
+        ],
+    },
+    "madewell": {
+        "name": "Madewell",
+        "domain": "madewell.com",
+        "listing_urls": [
+            "https://www.madewell.com/womens/clothing/dresses",
+            "https://www.madewell.com/womens/clothing/jeans",
+            "https://www.madewell.com/womens/clothing/tees-tops",
+        ],
+    },
+    "jcrew": {
+        "name": "J.Crew",
+        "domain": "jcrew.com",
+        "listing_urls": [
+            "https://www.jcrew.com/c/mens/shirts_tops/tees",
+            "https://www.jcrew.com/c/mens/denim",
+            "https://www.jcrew.com/c/womens/dresses",
+        ],
+    },
+    "anthropologie": {
+        "name": "Anthropologie",
+        "domain": "anthropologie.com",
+        "listing_urls": [
+            "https://www.anthropologie.com/dresses",
+            "https://www.anthropologie.com/tops",
+            "https://www.anthropologie.com/jeans",
+        ],
+    },
+    "urban_outfitters": {
+        "name": "Urban Outfitters",
+        "domain": "urbanoutfitters.com",
+        "listing_urls": [
+            "https://www.urbanoutfitters.com/mens-t-shirts-polos",
+            "https://www.urbanoutfitters.com/mens-jeans",
+            "https://www.urbanoutfitters.com/womens-dresses",
+        ],
+    },
+    "aritzia": {
+        "name": "Aritzia",
+        "domain": "aritzia.com",
+        "listing_urls": [
+            "https://www.aritzia.com/us/en/clothing/dresses",
+            "https://www.aritzia.com/us/en/clothing/blouses-shirts",
+            "https://www.aritzia.com/us/en/clothing/t-shirts",
+        ],
+    },
+    "reformation": {
+        "name": "Reformation",
+        "domain": "thereformation.com",
+        "listing_urls": [
+            "https://www.thereformation.com/categories/dresses",
+            "https://www.thereformation.com/categories/tops",
+            "https://www.thereformation.com/categories/jeans",
+        ],
+    },
 }
 
+
 class ScrapingService:
-    """Targeted and Fallback scraping."""
+    """
+    Service for scraping product listing pages from fashion retailers.
+    """
     
     def __init__(self):
-        self.serpapi_key = getattr(settings, 'serpapi_key', None)
-        self.retailer_concurrency = 10  # Scrape 10 stores concurrently
-
+        self.max_products_per_page = 50  # Max products to extract per listing page
+        self.request_timeout = 20
+    
     def _get_headers(self) -> Dict[str, str]:
-        return {"User-Agent": random.choice(USER_AGENTS)}
-
-    async def search_and_scrape(self, query: str, limit: int = 10) -> Dict[str, Any]:
-        """Implements the multi-level discovery logic."""
-        logger.info(f"🚀 LEVEL 2: Scraping Fashion Retailers + SerpAPI for '{query}'")
+        """Get randomized headers for requests."""
+        return {
+            "User-Agent": random.choice(USER_AGENTS),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Connection": "keep-alive",
+        }
+    
+    async def scrape_retailer(self, retailer_key: str) -> Tuple[List[Dict[str, Any]], str]:
+        """
+        Scrape all listing pages for a single retailer.
         
+        Returns: (products, retailer_name)
+        """
+        config = FASHION_RETAILERS.get(retailer_key)
+        if not config:
+            return [], "Unknown"
+        
+        retailer_name = config["name"]
         all_products = []
-        sources = []
         
-        # Step 1: Run Retailer Scrape + SerpAPI concurrently
+        for listing_url in config["listing_urls"]:
+            try:
+                products = await self._scrape_listing_page(
+                    url=listing_url,
+                    domain=config["domain"],
+                    retailer_name=retailer_name,
+                )
+                all_products.extend(products)
+                
+                # Add small delay between pages
+                await asyncio.sleep(0.5)
+                
+            except Exception as e:
+                logger.debug(f"Error scraping {listing_url}: {e}")
+                continue
+        
+        # Deduplicate by URL
+        seen_urls = set()
+        unique_products = []
+        for p in all_products:
+            url = p.get("affiliate_url", "")
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                unique_products.append(p)
+        
+        logger.info(f"   {retailer_name}: {len(unique_products)} unique products")
+        return unique_products, retailer_name
+    
+    async def _scrape_listing_page(
+        self,
+        url: str,
+        domain: str,
+        retailer_name: str,
+    ) -> List[Dict[str, Any]]:
+        """
+        Scrape products from a single listing page.
+        """
+        products = []
+        
+        try:
+            async with AsyncSession(
+                impersonate="chrome124",
+                headers=self._get_headers(),
+                timeout=self.request_timeout
+            ) as client:
+                response = await client.get(url)
+                
+                if response.status_code != 200:
+                    return []
+                
+                soup = BeautifulSoup(response.text, 'lxml')
+                
+                # Detect category from URL
+                category = self._detect_category(url)
+                
+                # Generic product card selectors (covers most e-commerce sites)
+                product_selectors = [
+                    '.product-card',
+                    '.product-item',
+                    '.product-tile',
+                    '.product-grid-item',
+                    '[data-component="ProductCard"]',
+                    '[data-testid="productCard"]',
+                    'article.product',
+                    '.hm-product-item',
+                    '.c-product-tile',
+                    '.product-list__item',
+                    'li[data-pid]',
+                    'div[data-product-id]',
+                    '.productCard',
+                    '.ProductCard',
+                ]
+                
+                items = []
+                for selector in product_selectors:
+                    found = soup.select(selector)
+                    if found:
+                        items = found
+                        break
+                
+                # Fallback: look for any product-like containers
+                if not items:
+                    items = soup.select('[class*="product"]')[:self.max_products_per_page]
+                
+                for item in items[:self.max_products_per_page]:
+                    product = self._extract_product(item, domain, retailer_name, category)
+                    if product:
+                        products.append(product)
+                
+        except Exception as e:
+            logger.debug(f"Scrape error for {url}: {e}")
+        
+        return products
+    
+    def _extract_product(
+        self,
+        item: BeautifulSoup,
+        domain: str,
+        retailer_name: str,
+        category: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Extract product data from a product card element.
+        """
+        try:
+            # Extract title
+            title_selectors = [
+                'h2', 'h3', 'h4',
+                '[class*="title"]',
+                '[class*="name"]',
+                '[class*="Name"]',
+                '.product-name',
+                '.product-title',
+                'a[class*="link"]',
+                '.pdp-link',
+            ]
+            
+            title = None
+            for sel in title_selectors:
+                el = item.select_one(sel)
+                if el:
+                    title = el.get_text(strip=True)
+                    if title and len(title) > 3:
+                        break
+            
+            if not title or len(title) < 3:
+                return None
+            
+            # Extract price
+            price_selectors = [
+                '[class*="price"]',
+                '[class*="Price"]',
+                '.price',
+                'span[data-price]',
+                '.sale-price',
+                '.current-price',
+                '[data-product-price]',
+            ]
+            
+            price = 0.0
+            for sel in price_selectors:
+                el = item.select_one(sel)
+                if el:
+                    price_text = el.get('data-price') or el.get('content') or el.get_text()
+                    price = self._parse_price(price_text)
+                    if price > 0:
+                        break
+            
+            # Extract link
+            link_el = item.select_one('a[href]')
+            if not link_el:
+                return None
+            
+            raw_link = link_el.get('href', '')
+            if not raw_link or raw_link.startswith('#') or 'javascript' in raw_link:
+                return None
+            
+            link = urljoin(f"https://{domain}", raw_link)
+            
+            # Extract image
+            img_el = item.select_one('img')
+            image_url = ""
+            if img_el:
+                image_url = (
+                    img_el.get('src') or
+                    img_el.get('data-src') or
+                    img_el.get('data-lazy-src') or
+                    ""
+                )
+                if image_url and not image_url.startswith('http'):
+                    image_url = urljoin(f"https://{domain}", image_url)
+            
+            # Extract description (optional)
+            desc_el = item.select_one('[class*="description"], [class*="desc"], p')
+            description = ""
+            if desc_el:
+                description = desc_el.get_text(strip=True)[:200]
+            
+            if not description:
+                description = f"{title} from {retailer_name}"
+            
+            return {
+                "id": link,
+                "title": title[:200],
+                "description": description,
+                "price": price,
+                "image_url": image_url,
+                "affiliate_url": link,
+                "source": retailer_name,
+                "category": category,
+                "scraped_at": datetime.utcnow().isoformat(),
+            }
+            
+        except Exception as e:
+            return None
+    
+    def _detect_category(self, url: str) -> str:
+        """Detect product category from URL."""
+        url_lower = url.lower()
+        
+        category_keywords = {
+            "t-shirts": ["t-shirt", "tshirt", "tee", "tops", "tank"],
+            "jeans": ["jeans", "denim"],
+            "dresses": ["dress", "dresses"],
+            "shirts": ["shirt", "blouse"],
+            "pants": ["pants", "trousers", "bottoms"],
+            "jackets": ["jacket", "outerwear", "coat"],
+            "shoes": ["shoes", "footwear", "sneakers"],
+            "activewear": ["leggings", "athletic", "workout", "yoga"],
+        }
+        
+        for category, keywords in category_keywords.items():
+            for keyword in keywords:
+                if keyword in url_lower:
+                    return category
+        
+        return "fashion"
+    
+    def _parse_price(self, price_text: Any) -> float:
+        """Parse price from various formats."""
+        try:
+            if not price_text:
+                return 0.0
+            
+            text = str(price_text)
+            # Remove currency symbols and commas
+            text = text.replace('$', '').replace(',', '').replace('USD', '').strip()
+            
+            # Find first number pattern
+            match = re.search(r'[\d]+\.?[\d]*', text)
+            if match:
+                return float(match.group())
+            
+            return 0.0
+        except:
+            return 0.0
+    
+    async def scrape_all_retailers(self) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """
+        Scrape ALL retailers asynchronously.
+        
+        Returns: (all_products, successful_retailers)
+        """
+        logger.info("=" * 60)
+        logger.info("🚀 STARTING FULL INVENTORY SCRAPE")
+        logger.info(f"   Total retailers: {len(FASHION_RETAILERS)}")
+        logger.info("=" * 60)
+        
+        # Create tasks for all retailers
         tasks = [
-            self._scrape_fashion_retailers(query),
-            self._search_serpapi(query, limit)
+            self.scrape_retailer(key)
+            for key in FASHION_RETAILERS.keys()
         ]
         
+        # Run all concurrently
         results = await asyncio.gather(*tasks, return_exceptions=True)
         
-        # Collect results
-        for res in results:
-            if isinstance(res, tuple) and len(res) == 2:
-                prods, src_list = res
-                all_products.extend(prods)
-                sources.extend(src_list)
-
-        # Step 2: LEVEL 3: Deep Web Crawler Fallback
-        if len(all_products) < 5:
-            logger.info("🚨 LEVEL 3: Low results. Launching Web Crawler...")
-            crawled = await self._crawl_web(query, limit=10)
-            if crawled:
-                all_products.extend(crawled)
-                sources.append("web_crawler")
-
-        # Deduplicate
-        unique_products = self._deduplicate(all_products)
+        all_products = []
+        successful_retailers = []
         
-        return {
-            "products": unique_products,
-            "total_found": len(unique_products),
-            "source": ", ".join(set(sources))
-        }
-
-    async def _scrape_fashion_retailers(self, query: str) -> Tuple[List[Dict[str, Any]], List[str]]:
-        """Scrape ALL retailers simultaneously for maximum speed and product count."""
-        products = []
-        effective_sources = []
-        
-        retailer_keys = list(FASHION_RETAILERS.keys())
-        
-        # Scrape ALL retailers at once (truly async)
-        logger.info(f"🚀 Scraping ALL {len(retailer_keys)} retailers simultaneously...")
-        
-        tasks = [self._scrape_single_store(k, query) for k in retailer_keys]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        for idx, res in enumerate(results):
-            if isinstance(res, list) and res:
-                products.extend(res)
-                effective_sources.append(retailer_keys[idx])
-        
-        logger.info(f"✅ Scraped {len(products)} products from {len(effective_sources)} retailers")
-        return products, effective_sources
-
-    async def _scrape_single_store(self, key: str, query: str) -> List[Dict[str, Any]]:
-        """Scrapes a single fashion store using generic e-commerce patterns."""
-        config = FASHION_RETAILERS[key]
-        url = config["search_url"].format(query=quote_plus(query))
-        
-        try:
-            # Using curl_cffi to impersonate Chrome 124 to bypass Cloudflare/TLS blocks
-            async with AsyncSession(impersonate="chrome124", headers=self._get_headers(), timeout=15) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200: return []
-                
-                soup = BeautifulSoup(resp.text, 'lxml')
-                
-                # Generic e-commerce detection strategy
-                items = soup.select('.product-card, .product-item, .product-tile, article, [class*="product"]')
-                if not items:
-                     items = soup.select('li, div[data-product-id]')
-                     
-                found = []
-                
-                for item in items[:15]:  # Increased from 10 to 15 per retailer
-                    try:
-                        title_el = item.select_one('h2, h3, h4, [class*="title"], [class*="name"], .pdp-link, a[class*="link"]')
-                        if not title_el: continue
-                        title = title_el.get_text(strip=True)
-                        if len(title) < 3: continue
-                        
-                        # Extract description from multiple sources
-                        description = ""
-                        desc_selectors = [
-                            '[class*="description"]',
-                            '[class*="desc"]',
-                            '[class*="subtitle"]',
-                            '[class*="detail"]',
-                            '[class*="info"]',
-                            'p',
-                            '.product-description',
-                            '.product-info',
-                            '[class*="summary"]',
-                        ]
-                        for desc_sel in desc_selectors:
-                            desc_el = item.select_one(desc_sel)
-                            if desc_el:
-                                desc_text = desc_el.get_text(strip=True)
-                                # Only use if it's different from title and has meaningful content
-                                if desc_text and len(desc_text) > 10 and desc_text.lower() != title.lower():
-                                    description = desc_text[:200]  # Truncate to 200 chars
-                                    break
-                        
-                        # Fallback: try to get alt text from image
-                        if not description:
-                            img_for_alt = item.select_one('img[alt]')
-                            if img_for_alt:
-                                alt_text = img_for_alt.get('alt', '')
-                                if alt_text and len(alt_text) > 10 and alt_text.lower() != title.lower():
-                                    description = alt_text[:200]
-                        
-                        # If still no description, use formatted title with source info
-                        if not description:
-                            description = f"{title} from {config['name']}"
-                        
-                        # Enhanced price extraction with multiple selectors
-                        price_selectors = [
-                            '[class*="price"]',
-                            '[class*="Price"]',
-                            '.price',
-                            '.product-price',
-                            '[data-price]',
-                            'span[class*="amount"]',
-                            '.sale-price',
-                            '.current-price',
-                            '.regular-price',
-                            '[class*="cost"]',
-                            '[class*="value"]',
-                            '.money',
-                            '[data-product-price]',
-                        ]
-                        price = 0.0
-                        for selector in price_selectors:
-                            price_el = item.select_one(selector)
-                            if price_el:
-                                # Try multiple attribute sources for price
-                                price_text = (
-                                    price_el.get('data-price') or 
-                                    price_el.get('data-product-price') or 
-                                    price_el.get('content') or 
-                                    price_el.get_text()
-                                )
-                                price = self._parse_price(price_text)
-                                if price > 0:
-                                    break
-                        
-                        # STRICT: Skip products without valid price
-                        if price <= 0:
-                            continue
-                        
-                        # improved link extraction
-                        link_el = item.select_one('a[href]')
-                        # Try to find a link that looks like a product link if the first one isn't great
-                        if not link_el or (link_el['href'].startswith('#') or 'javascript' in link_el['href']):
-                             link_el = item.find('a', href=re.compile(r'/'))
-                        
-                        if not link_el: continue
-                        
-                        raw_link = link_el['href']
-                        link = urljoin(f"https://{config['domain']}", raw_link)
-                        
-                        # STRICT: Skip products without valid link
-                        if not link or not link.startswith('http'):
-                            continue
-                        
-                        img_el = item.select_one('img')
-                        img = ""
-                        if img_el:
-                            img = img_el.get('src') or img_el.get('data-src') or img_el.get('data-lazy-src') or ""
-                            if img and not img.startswith('http'):
-                                img = urljoin(f"https://{config['domain']}", img)
-                        
-                        found.append({
-                            "id": link,
-                            "title": title,
-                            "description": description,
-                            "price": price,
-                            "image_url": img,
-                            "affiliate_url": link,
-                            "source": config["name"],
-                            "last_updated": datetime.utcnow().isoformat()
-                        })
-                    except: continue
-                return found
-        except: return []
-
-    async def _search_serpapi(self, query: str, limit: int) -> Tuple[List[Dict[str, Any]], List[str]]:
-        if not self.serpapi_key: return [], []
-        try:
-            from serpapi import GoogleSearch
-            params = {"engine": "google_shopping", "q": query, "api_key": self.serpapi_key, "num": limit}
-            loop = asyncio.get_event_loop()
-            search = await loop.run_in_executor(None, lambda: GoogleSearch(params))
-            results = await loop.run_in_executor(None, search.get_dict)
+        for result in results:
+            if isinstance(result, Exception):
+                continue
             
-            prods = []
-            for item in results.get("shopping_results", []):
-                price = self._parse_price(item.get("extracted_price") or item.get("price"))
-                link = item.get("link", "")
-                
-                # STRICT: Only include products with valid price AND link
-                if price <= 0 or not link or not link.startswith("http"):
-                    continue
-                
-                # Extract description from SerpAPI response
-                title = item.get("title", "")
-                source = item.get("source", "Google Shopping")
-                description = item.get("snippet") or item.get("description") or ""
-                if not description or len(description) < 10:
-                    # Build a basic description with available info
-                    rating = item.get("rating")
-                    reviews = item.get("reviews")
-                    if rating:
-                        description = f"{title}. Rated {rating}★"
-                        if reviews:
-                            description += f" ({reviews} reviews)"
-                        description += f" on {source}."
-                    else:
-                        description = f"{title} from {source}."
-                
-                prods.append({
-                    "id": item.get("product_id", link),
-                    "title": title,
-                    "description": description[:200],  # Truncate
-                    "price": price,
-                    "rating": item.get("rating"),
-                    "review_count": item.get("reviews"),
-                    "image_url": item.get("thumbnail"),
-                    "affiliate_url": link,
-                    "source": source,
-                    "last_updated": datetime.utcnow().isoformat()
-                })
-            return prods, ["google_shopping"]
-        except: return [], []
+            products, retailer_name = result
+            if products:
+                all_products.extend(products)
+                successful_retailers.append(retailer_name)
+        
+        # Deduplicate by title (rough)
+        seen_titles = set()
+        unique_products = []
+        for p in all_products:
+            title_key = re.sub(r'[^\w]', '', p.get('title', '').lower())
+            if title_key and title_key not in seen_titles:
+                seen_titles.add(title_key)
+                unique_products.append(p)
+        
+        logger.info(f"\n📊 SCRAPE COMPLETE")
+        logger.info(f"   Successful retailers: {len(successful_retailers)}")
+        logger.info(f"   Total products: {len(unique_products)}")
+        
+        return unique_products, successful_retailers
 
-    async def _crawl_web(self, query: str, limit: int) -> List[Dict[str, Any]]:
-        """Simple DuckDuckGo discovery + page scrape."""
-        try:
-            search_url = f"https://html.duckduckgo.com/html/?q={quote_plus(query + ' shop')}"
-            async with AsyncSession(impersonate="chrome124", headers=self._get_headers()) as client:
-                resp = await client.get(search_url)
-                soup = BeautifulSoup(resp.text, 'lxml')
-                links = [a['href'] for a in soup.select('.result__a') if 'http' in a['href']][:3]
-                
-                results = []
-                for link in links:
-                    r = await client.get(link, timeout=5.0)
-                    s = BeautifulSoup(r.text, 'lxml')
-                    title = s.title.string if s.title else ""
-                    if len(title) > 5:
-                        results.append({
-                            "id": link, "title": title, "price": 0, "source": urlparse(link).netloc,
-                            "affiliate_url": link, "last_updated": datetime.utcnow().isoformat()
-                        })
-                return results
-        except: return []
 
-    def _deduplicate(self, products: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        seen = set()
-        unique = []
-        for p in products:
-            clean = re.sub(r'[^\w]', '', p['title'].lower())
-            if clean not in seen:
-                seen.add(clean)
-                unique.append(p)
-        return unique
-
-    def _parse_price(self, p: Any) -> float:
-        try:
-            s = str(p).replace('$', '').replace(',', '')
-            m = re.search(r"[\d\.]+", s)
-            return float(m.group(0)) if m else 0.0
-        except: return 0.0
+# Export for backward compatibility
+def get_fashion_retailers():
+    """Get the list of configured fashion retailers."""
+    return FASHION_RETAILERS
