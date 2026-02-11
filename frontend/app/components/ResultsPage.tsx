@@ -503,10 +503,61 @@ export default function ResultsPage({
                         exit={{ opacity: 0, x: 10 }}
                       >
                         <button
-                          onClick={() => {
-                            navigator.clipboard.writeText(window.location.href);
-                            setIsCopied(true);
-                            setTimeout(() => setIsCopied(false), 2000);
+                          onClick={async () => {
+                            try {
+                              const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                              const token = localStorage.getItem('access_token');
+                              
+                              if (!token) {
+                                alert('Please sign in to share conversations.');
+                                return;
+                              }
+
+                              // Explicitly map all fields including products to prevent serialization loss
+                              const payload = {
+                                messages: chatHistory.map(m => ({
+                                  role: m.role,
+                                  content: m.content,
+                                  timestamp: m.timestamp,
+                                  products: m.products || [],
+                                  error: m.error,
+                                  details: m.details,
+                                })),
+                                preview: chatHistory.find(m => m.role === 'user')?.content.substring(0, 100)
+                              };
+                              console.log('Sending share payload:', JSON.stringify(payload.messages.map(m => ({role: m.role, products_count: (m.products || []).length}))));
+
+                              const response = await fetch(`${API_URL}/share/conversation`, {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                  'Authorization': `Bearer ${token}`,
+                                },
+                                body: JSON.stringify(payload),
+                              });
+
+                              if (response.ok) {
+                                const data = await response.json();
+                                const shareUrl = `${window.location.origin}/shared/${data.token}`;
+                                navigator.clipboard.writeText(shareUrl);
+                                setIsCopied(true);
+                                setTimeout(() => setIsCopied(false), 2000);
+                              } else {
+                                if (response.status === 401) {
+                                  alert('Session expired. Please log in again.');
+                                  // Optional: Redirect to login or clear token
+                                  // localStorage.removeItem('access_token');
+                                  // window.location.reload();
+                                } else {
+                                  const errorText = await response.text();
+                                  console.error('Failed to create share link:', response.status, errorText);
+                                  alert(`Failed to share: ${errorText}`);
+                                }
+                              }
+                            } catch (error: any) {
+                              console.error('Share error:', error);
+                              alert(`Failed to share: ${error.message || 'Unknown error'}`);
+                            }
                           }}
                           className="w-full flex items-center justify-between p-3 rounded-2xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors group mb-3 border border-transparent hover:border-gray-200 dark:hover:border-white/10"
                         >
@@ -518,7 +569,7 @@ export default function ResultsPage({
                                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>
                               )}
                             </div>
-                            <span className="font-semibold text-sm">{isCopied ? 'Copied!' : 'Copy entire conversation'}</span>
+                            <span className="font-semibold text-sm">{isCopied ? 'Copied Link!' : 'Copy entire conversation'}</span>
                           </div>
                         </button>
 
@@ -535,9 +586,52 @@ export default function ResultsPage({
                               className="min-w-0 flex-1 bg-transparent px-2 text-sm focus:outline-none text-gray-800 dark:text-gray-200 placeholder-gray-500"
                             />
                             <button
-                              onClick={() => {
+                              onClick={async () => {
                                 if (shareEmail) {
-                                  window.location.href = `mailto:${shareEmail}?subject=Check out this search on Fluid Orbit&body=${window.location.href}`;
+                                  try {
+                                      const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                                      const token = localStorage.getItem('access_token');
+                                      
+                                      if (!token) {
+                                        alert('Please sign in to share conversations.');
+                                        return;
+                                      }
+
+                                      const response = await fetch(`${API_URL}/share/conversation`, {
+                                        method: 'POST',
+                                        headers: {
+                                          'Content-Type': 'application/json',
+                                          'Authorization': `Bearer ${token}`,
+                                        },
+                                      body: JSON.stringify({
+                                          messages: chatHistory.map(m => ({
+                                            role: m.role,
+                                            content: m.content,
+                                            timestamp: m.timestamp,
+                                            products: m.products || [],
+                                            error: m.error,
+                                            details: m.details,
+                                          })),
+                                          preview: chatHistory.find(m => m.role === 'user')?.content.substring(0, 100)
+                                        }),
+                                      });
+
+                                      if (response.ok) {
+                                        const data = await response.json();
+                                        const shareUrl = `${window.location.origin}/shared/${data.token}`;
+                                        window.location.href = `mailto:${shareEmail}?subject=Check out this search on Fluid Orbit&body=${shareUrl}`;
+                                      } else {
+                                        if (response.status === 401) {
+                                          alert('Session expired. Please log in again to share via email.');
+                                        } else {
+                                          console.error('Failed to create share link for email:', await response.text());
+                                          alert('Failed to share via email. Please try again.');
+                                        }
+                                      }
+                                  } catch (error: any) {
+                                      console.error("Share email error", error);
+                                      alert(`Failed to share via email: ${error.message || 'Unknown error'}`);
+                                  }
                                 }
                               }}
                               className="p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-transform active:scale-95 shadow-lg shadow-blue-500/30"
@@ -575,7 +669,8 @@ export default function ResultsPage({
                             <button
                               key={i}
                               onClick={() => {
-                                setSelectedConvoIndex(i);
+                                const realIndex = chatHistory.indexOf(msg);
+                                setSelectedConvoIndex(realIndex);
                                 setShareStep('platform');
                               }}
                               className="w-full text-left p-3 rounded-xl border border-gray-100 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors group"
@@ -603,11 +698,67 @@ export default function ResultsPage({
 
                         <div className="grid grid-cols-2 gap-3">
                           <button
-                            onClick={() => {
-                              const userMsg = chatHistory.filter(m => m.role === 'user')[selectedConvoIndex!];
-                              const aiMsg = chatHistory[chatHistory.indexOf(userMsg) + 1];
-                              const text = `Search: ${userMsg.content}\n\nResult: ${aiMsg?.content || ''}\n\nShared via Fluid Orbit`;
-                              window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+                            onClick={async () => {
+                                try {
+                                    const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                                    const token = localStorage.getItem('access_token');
+                                    
+                                    if (!token) {
+                                      alert('Please sign in to share conversations.');
+                                      return;
+                                    }
+                                    
+                                    // Get the selected user message and the following AI response
+                                    const userMsg = chatHistory[selectedConvoIndex!];
+                                    const aiMsg = chatHistory[selectedConvoIndex! + 1];
+                                    const messagesToShare = [{
+                                      role: userMsg.role,
+                                      content: userMsg.content,
+                                      timestamp: userMsg.timestamp,
+                                      products: userMsg.products || [],
+                                    }];
+                                    if (aiMsg && aiMsg.role === 'ai') {
+                                        messagesToShare.push({
+                                          role: aiMsg.role,
+                                          content: aiMsg.content,
+                                          timestamp: aiMsg.timestamp,
+                                          products: aiMsg.products || [],
+                                        });
+                                    }
+
+                                    const payload = {
+                                      messages: messagesToShare,
+                                      message_index: selectedConvoIndex,
+                                      preview: userMsg.content.substring(0, 100)
+                                    };
+                                    console.log('Sending single share payload:', JSON.stringify(payload.messages.map(m => ({role: m.role, products_count: (m.products || []).length}))));
+
+                                    const response = await fetch(`${API_URL}/share/message`, {
+                                      method: 'POST',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        'Authorization': `Bearer ${token}`,
+                                      },
+                                      body: JSON.stringify(payload),
+                                    });
+
+                                    if (response.ok) {
+                                      const data = await response.json();
+                                      const shareUrl = `${window.location.origin}/shared/${data.token}`;
+                                      window.open(`https://wa.me/?text=${encodeURIComponent(shareUrl)}`, '_blank');
+                                    } else {
+                                        if (response.status === 401) {
+                                            alert('Session expired. Please log in again to share via WhatsApp.');
+                                        } else {
+                                            const errorText = await response.text();
+                                            console.error("Share whatsapp error", errorText);
+                                            alert(`Failed to share: ${errorText}`);
+                                        }
+                                    }
+                                } catch (error: any) {
+                                    console.error("Share whatsapp error", error);
+                                    alert(`Failed to share via WhatsApp: ${error.message || 'Unknown error'}`);
+                                }
                             }}
                             className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-green-500/10 hover:bg-green-500/20 transition-colors group border border-green-500/20"
                           >
@@ -618,20 +769,76 @@ export default function ResultsPage({
                           </button>
 
                           <button
-                            onClick={() => {
-                              const userMsg = chatHistory.filter(m => m.role === 'user')[selectedConvoIndex!];
-                              const aiMsg = chatHistory[chatHistory.indexOf(userMsg) + 1];
-                              const text = `Search: ${userMsg.content}\n\nResult: ${aiMsg?.content || ''}\n\nShared via Fluid Orbit`;
-                              navigator.clipboard.writeText(text);
-                              alert('Snippet copied to clipboard!');
-                              setShareStep('initial');
+                            onClick={async () => {
+                              try {
+                                  const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                                  const token = localStorage.getItem('access_token');
+                                  
+                                  if (!token) {
+                                    alert('Please sign in to share conversations.');
+                                    return;
+                                  }
+                                  
+                                  // Get the selected user message and the following AI response
+                                  const userMsg = chatHistory[selectedConvoIndex!];
+                                  const aiMsg = chatHistory[selectedConvoIndex! + 1];
+                                  const messagesToShare = [{
+                                    role: userMsg.role,
+                                    content: userMsg.content,
+                                    timestamp: userMsg.timestamp,
+                                    products: userMsg.products || [],
+                                  }];
+                                  if (aiMsg && aiMsg.role === 'ai') {
+                                      messagesToShare.push({
+                                        role: aiMsg.role,
+                                        content: aiMsg.content,
+                                        timestamp: aiMsg.timestamp,
+                                        products: aiMsg.products || [],
+                                      });
+                                  }
+
+                                  const payload = {
+                                    messages: messagesToShare,
+                                    message_index: selectedConvoIndex,
+                                    preview: userMsg.content.substring(0, 100)
+                                  };
+                                  console.log('Sending single share payload (Link):', JSON.stringify(payload.messages.map(m => ({role: m.role, products_count: (m.products || []).length}))));
+
+                                  const response = await fetch(`${API_URL}/share/message`, {
+                                    method: 'POST',
+                                    headers: {
+                                      'Content-Type': 'application/json',
+                                      'Authorization': `Bearer ${token}`,
+                                    },
+                                    body: JSON.stringify(payload),
+                                  });
+
+                                  if (response.ok) {
+                                    const data = await response.json();
+                                    const shareUrl = `${window.location.origin}/shared/${data.token}`;
+                                    navigator.clipboard.writeText(shareUrl);
+                                    alert('Link copied to clipboard!');
+                                    setShareStep('initial');
+                                  } else {
+                                    if (response.status === 401) {
+                                        alert('Session expired. Please log in again to copy link.');
+                                    } else {
+                                        const errorText = await response.text();
+                                        console.error("Share link error", errorText);
+                                        alert(`Failed to share: ${errorText}`);
+                                    }
+                                  }
+                              } catch (error: any) {
+                                  console.error("Share link error", error);
+                                  alert(`Failed to copy link: ${error.message || 'Unknown error'}`);
+                              }
                             }}
                             className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-blue-500/10 hover:bg-blue-500/20 transition-colors group border border-blue-500/20"
                           >
                             <div className="w-10 h-10 bg-blue-500 text-white rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-110 transition-transform">
                               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" /></svg>
                             </div>
-                            <span className="text-xs font-bold text-blue-700 dark:text-blue-400">Copy Text</span>
+                            <span className="text-xs font-bold text-blue-700 dark:text-blue-400">Copy Link</span>
                           </button>
                         </div>
                       </motion.div>

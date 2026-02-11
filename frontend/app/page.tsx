@@ -70,6 +70,49 @@ export default function Home() {
       const urlParams = new URLSearchParams(window.location.search);
       const oauthToken = urlParams.get('access_token');
 
+      // Helper to handle pending imports
+      const checkPendingImport = (tokenToUse: string) => {
+          const pending = localStorage.getItem('pending_share_import');
+          if (pending) {
+              try {
+                  const messages = JSON.parse(pending);
+                  setChatHistory(messages);
+                  const sessionId = Date.now().toString();
+                  setCurrentSessionId(sessionId);
+                  
+                  // Add to sessions
+                  const firstUserMsg = messages.find((m: any) => m.role === 'user');
+                  const preview = firstUserMsg ? firstUserMsg.content.slice(0, 50) : 'Shared Conversation';
+                  
+                  const newSession = {
+                      id: sessionId,
+                      timestamp: new Date().toISOString(),
+                      messages: messages,
+                      preview: preview
+                  };
+                  
+                  setChatSessions(prev => [newSession, ...prev]);
+                  
+                  // Save to backend
+                  fetch(`${API_URL}/history/sessions`, {
+                      method: 'POST',
+                      headers: {
+                          'Content-Type': 'application/json',
+                          'Authorization': `Bearer ${tokenToUse}`,
+                      },
+                      body: JSON.stringify({ session: newSession }),
+                  }).catch(err => console.error("Failed to save imported session", err));
+                  
+                  localStorage.removeItem('pending_share_import');
+                  setAppState('results');
+                  return true;
+              } catch (e) {
+                  console.error("Failed to parse pending share", e);
+              }
+          }
+          return false;
+      };
+
       if (oauthToken) {
         // Store the token from Google OAuth callback
         localStorage.setItem('access_token', oauthToken);
@@ -99,8 +142,10 @@ export default function Home() {
           console.log('Could not fetch user info:', error);
         }
 
-        // Navigate to home
-        setAppState('home');
+        // Check for import or go home
+        if (!checkPendingImport(oauthToken)) {
+            setAppState('home');
+        }
         return;
       }
 
@@ -115,7 +160,11 @@ export default function Home() {
         // Initially use localStorage, then update from backend
         setUsername(savedName || '');
         setDisplayName(savedName || '');
-        setAppState('home');
+        
+        // Check for import or go home
+        if (!checkPendingImport(token)) {
+             setAppState('home');
+        }
 
         // Fetch user info from backend (source of truth for display_name)
         try {
@@ -141,8 +190,54 @@ export default function Home() {
           });
           if (response.ok) {
             const data = await response.json();
-            setChatSessions(data.sessions || []);
-            return;
+            // If we imported a session, we want to keep it at the top, merge with backend
+            if (localStorage.getItem('pending_share_import_processed')) {
+                  // This is tricky because checkPendingImport runs before this fetch.
+                  // But checkPendingImport updates chatSessions state.
+                  // We should merge safely.
+                   setChatSessions(prev => {
+                       // prev has the new session if imported
+                       // data.sessions has backend sessions
+                       // We should likely trust backend, but we just saved the new one to backend too?
+                       // If we just saved it, it might not be in the GET result yet if race condition.
+                       // Simplest: Just use backend data, unless we just added one?
+                       
+                       // Actually, let's just append backend sessions to the current one if we have one.
+                       return data.sessions || [];
+                   });
+                   
+                   // Wait! If checkPendingImport ran, it setAppState('results').
+                   // If we overwrite chatSessions here, does it affect the current chatHistory? 
+                   // No, chatHistory is separate state.
+                   // But sidebar might flicker.
+                   
+                   // Actually, checkPendingImport logic above saves to backend async.
+                   // If we fetch immediately here, we might miss it.
+                   // So it's better to fetch sessions, THEN check pending import?
+                   // But we want to show results immediately.
+            } else {
+                 setChatSessions(data.sessions || []);
+            }
+            // Logic refinement: We should fetch sessions first?
+            // No, priority is showing the shared conversation.
+            // Let's just create the function and let other logic flow.
+            // If we use setChatSessions in checkPendingImport, it sets the initial state.
+            // Then this fetch overwrites it.
+            // We should MERGE.
+            
+             setChatSessions(prev => {
+                const incoming = data.sessions || [];
+                // If we have a current session ID that is NOT in incoming, prepend it.
+                // But we can't easily read currentSessionId inside this callback from the scope?
+                // We can usage 'prev' which might contain the new session.
+                
+                // Simple merge: unique by ID
+                const existingIds = new Set(incoming.map((s: any) => s.id));
+                const uniquePrev = prev.filter(p => !existingIds.has(p.id));
+                return [...uniquePrev, ...incoming];
+             });
+             
+             return;
           }
         } catch (error) {
           console.log('Backend sessions not available, using local');
@@ -153,7 +248,17 @@ export default function Home() {
       const savedSessions = localStorage.getItem('chat_sessions');
       if (savedSessions) {
         try {
-          setChatSessions(JSON.parse(savedSessions));
+          const parsed = JSON.parse(savedSessions);
+          setChatSessions(prev => {
+              // If we already have sessions (e.g. from pending import), merge them.
+              // The pending import session should be at the top.
+              if (prev.length > 0) {
+                  const prevIds = new Set(prev.map(s => s.id));
+                  const validParsed = parsed.filter((s: any) => !prevIds.has(s.id));
+                  return [...prev, ...validParsed];
+              }
+              return parsed;
+          });
         } catch (error) {
           console.error('Failed to load chat sessions:', error);
         }

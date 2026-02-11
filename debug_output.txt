@@ -1,0 +1,6 @@
+Token: 3613eac9-609f-4a78-bdc9-04d5638e3625
+Messages count: 2
+Message 0 role: user
+  Products is None
+Message 1 role: ai
+  Products count: 0
