@@ -1,0 +1,15 @@
+--- Starting OTP Flow Test ---
+
+1. Requesting OTP for test_verify@example.com...
+   Result: {'success': True, 'message': 'OTP sent successfully'}
+   OTP Stored: 453185
+   Expires at: 2026-02-12 04:51:42.297242
+   Expiry duration: 4.00 minutes
+   SUCCESS: Expiry is approx 4 minutes
+
+2. Verifying with correct OTP: 453185
+   Result: {'success': True, 'message': 'OTP verified successfully'}
+
+3. Simulating Expiration (Moving expiry time to past)
+   Result: {'success': False, 'message': 'OTP has expired. Please request a new one.'}
+   SUCCESS: Expired OTP was rejected correctly

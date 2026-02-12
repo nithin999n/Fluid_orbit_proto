@@ -1,20 +1,12 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { otpStore } from '@/lib/otpStore';
+import { NextResponse } from 'next/server';
 
-export async function GET(request: NextRequest) {
-  const allOtps: any = {};
-  
-  // @ts-ignore - accessing store for debugging
-  for (const [email, data] of otpStore.store.entries()) {
-    allOtps[email] = {
-      otp: data.otp,
-      expiresIn: Math.round((data.expires - Date.now()) / 1000) + 's',
-      attempts: data.attempts,
-    };
-  }
-
+/**
+ * Debug endpoint - OTP store has been moved to the backend.
+ * This route is kept as a placeholder to avoid 404s but no longer exposes OTP data.
+ */
+export async function GET() {
   return NextResponse.json({
-    count: otpStore.store.size,
-    otps: allOtps,
+    message: 'OTP store has been moved to the backend. Check backend logs for OTP debugging.',
+    info: 'Use the backend API directly for OTP operations.',
   });
 }

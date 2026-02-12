@@ -452,7 +452,7 @@ async def send_otp(request: OTPSendRequest):
     Send OTP to email for verification.
     
     Rate limited: minimum 1 minute between requests.
-    OTP expires after 10 minutes.
+    OTP expires after 4 minutes.
     """
     from app.services.otp_service import otp_service
     

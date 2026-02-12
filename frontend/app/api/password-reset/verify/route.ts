@@ -1,49 +1,47 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { otpStore } from '@/lib/otpStore';
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+/**
+ * Proxy password reset verify request to the backend OTP API.
+ * The backend verifies the OTP code from its persistent file-based store.
+ */
 export async function POST(request: NextRequest) {
   try {
     const { email, token } = await request.json();
 
     if (!email || !token) {
       return NextResponse.json(
-        { success: false, message: 'Email and token are required' },
+        { success: false, message: 'Email and verification code are required' },
         { status: 400 }
       );
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
-    const stored = otpStore.get(`reset_${normalizedEmail}`);
+    // Verify OTP via backend (token is the OTP code for password reset)
+    const response = await fetch(`${API_URL}/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: email.trim().toLowerCase(),
+        otp: token,
+        skip_delete: false,
+      }),
+    });
 
-    if (!stored) {
+    const data = await response.json();
+
+    // Backend returns error in `detail` field for HTTPException
+    if (!response.ok) {
       return NextResponse.json(
-        { success: false, message: 'Invalid or expired reset link' },
-        { status: 404 }
+        { success: false, message: data.detail || data.message || 'Invalid or expired reset code' },
+        { status: response.status }
       );
     }
 
-    // Check expiration
-    if (Date.now() > stored.expires) {
-      otpStore.delete(`reset_${normalizedEmail}`);
-      return NextResponse.json(
-        { success: false, message: 'Reset link has expired. Please request a new one.' },
-        { status: 410 }
-      );
-    }
-
-    // Verify token
-    if (stored.otp === token) {
-      // Don't delete yet - will delete after password is actually changed
-      return NextResponse.json({
-        success: true,
-        message: 'Token verified successfully',
-      });
-    }
-
-    return NextResponse.json(
-      { success: false, message: 'Invalid reset link' },
-      { status: 400 }
-    );
+    return NextResponse.json({
+      success: true,
+      message: 'Verification code verified successfully',
+    });
   } catch (error: any) {
     console.error('❌ Verify reset token error:', error);
     return NextResponse.json(

@@ -1,0 +1,1 @@
+[MOCK] Email sent to test_verify@example.com with OTP: 453185

@@ -322,37 +322,9 @@ export default function SettingsPage({
         isOpen={showEmailUpdate}
         onClose={() => setShowEmailUpdate(false)}
         currentEmail={email}
-        onSendOTP={async (newEmail) => {
-          try {
-            const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
-            const response = await fetch(`${apiUrl}/api/email/send-otp`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: newEmail }),
-            });
-            return response.ok;
-          } catch (error) {
-            console.error('Send OTP error:', error);
-            return false;
-          }
-        }}
-        onVerify={async (newEmail, otp) => {
-          try {
-            const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
-            const response = await fetch(`${apiUrl}/api/email/verify-otp`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: newEmail, otp }),
-            });
-            if (response.ok) {
-              alert('Email updated successfully!');
-              return true;
-            }
-            return false;
-          } catch (error) {
-            console.error('Verify OTP error:', error);
-            return false;
-          }
+        onEmailUpdated={(newEmail) => {
+          console.log('✅ Email updated to:', newEmail);
+          localStorage.setItem('user_email', newEmail);
         }}
       />
 

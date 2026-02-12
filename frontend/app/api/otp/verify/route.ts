@@ -1,95 +1,71 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { otpStore } from '@/lib/otpStore';
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+/**
+ * Proxy OTP verify request to the backend API.
+ * Handles error responses gracefully so the frontend always gets valid JSON.
+ */
 export async function POST(request: NextRequest) {
   try {
-    const { email, otp, skipDelete } = await request.json();
+    const body = await request.json();
 
-    if (!email || !otp) {
-      return NextResponse.json(
-        { success: false, message: 'Email and OTP are required' },
-        { status: 400 }
-      );
+    // Map frontend field names to backend field names
+    const backendBody: any = {
+      email: body.email,
+      otp: body.otp,
+    };
+
+    // Handle skipDelete -> skip_delete mapping
+    if (body.skipDelete !== undefined) {
+      backendBody.skip_delete = body.skipDelete;
+    }
+    if (body.skip_delete !== undefined) {
+      backendBody.skip_delete = body.skip_delete;
     }
 
-    // Trim and normalize inputs
-    const normalizedEmail = email.trim().toLowerCase();
-    const normalizedOtp = otp.toString().trim();
-    
-    console.log(`🔍 Verifying OTP for ${normalizedEmail}: "${normalizedOtp}"`);
-    console.log(`   OTP type: ${typeof normalizedOtp}, length: ${normalizedOtp.length}`);
-    console.log(`   Skip delete: ${skipDelete}`);
-    
-    const stored = otpStore.get(normalizedEmail);
-
-    if (!stored) {
-      console.log(`❌ No OTP found for ${normalizedEmail}`);
-      console.log(`   Available emails in store:`, Array.from(otpStore.store.keys()));
-      return NextResponse.json(
-        { success: false, message: 'No OTP found. Please request a new one.' },
-        { status: 404 }
-      );
-    }
-
-    console.log(`📋 Stored OTP: "${stored.otp}" (type: ${typeof stored.otp}, length: ${stored.otp.length})`);
-    console.log(`📋 Received OTP: "${normalizedOtp}" (type: ${typeof normalizedOtp}, length: ${normalizedOtp.length})`);
-    console.log(`📋 Comparison: "${stored.otp}" === "${normalizedOtp}" = ${stored.otp === normalizedOtp}`);
-
-    // Check expiration
-    if (Date.now() > stored.expires) {
-      console.log(`⏰ OTP expired for ${normalizedEmail}`);
-      otpStore.delete(normalizedEmail);
-      return NextResponse.json(
-        { success: false, message: 'OTP has expired. Please request a new one.' },
-        { status: 410 }
-      );
-    }
-
-    // Check attempts
-    if (stored.attempts >= 5) {
-      console.log(`🚫 Too many attempts for ${normalizedEmail}`);
-      otpStore.delete(normalizedEmail);
-      return NextResponse.json(
-        { success: false, message: 'Too many failed attempts. Please request a new OTP.' },
-        { status: 429 }
-      );
-    }
-
-    // Verify OTP
-    if (stored.otp === normalizedOtp) {
-      console.log(`✅ OTP verified successfully for ${normalizedEmail}`);
-      
-      // Only delete if not skipping (final verification)
-      if (!skipDelete) {
-        otpStore.delete(normalizedEmail);
-        console.log(`🗑️ OTP deleted after final verification`);
-      } else {
-        console.log(`⏸️ OTP kept in store for password step`);
-      }
-      
-      return NextResponse.json({
-        success: true,
-        message: 'OTP verified successfully',
+    let response: Response;
+    try {
+      response = await fetch(`${API_URL}/auth/otp/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backendBody),
       });
+    } catch (fetchError: any) {
+      // Backend is unreachable
+      console.error('❌ Cannot reach backend:', fetchError.message);
+      return NextResponse.json(
+        { success: false, message: 'Cannot connect to backend server. Please ensure the backend is running.' },
+        { status: 503 }
+      );
     }
 
-    // Increment attempts
-    stored.attempts++;
-    otpStore.set(normalizedEmail, stored);
+    // Parse response safely
+    let data: any;
+    const responseText = await response.text();
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      console.error('❌ Backend returned non-JSON:', responseText.substring(0, 200));
+      return NextResponse.json(
+        { success: false, message: 'Backend returned an invalid response' },
+        { status: 502 }
+      );
+    }
 
-    console.log(`❌ Invalid OTP for ${normalizedEmail}. Attempts: ${stored.attempts}/5`);
+    // Normalize backend HTTPException format { detail: "..." } → { success, message }
+    if (!response.ok) {
+      return NextResponse.json(
+        { success: false, message: data.detail || data.message || 'Verification failed' },
+        { status: response.status }
+      );
+    }
 
-    return NextResponse.json(
-      {
-        success: false,
-        message: `Invalid OTP. ${5 - stored.attempts} attempts remaining.`,
-      },
-      { status: 400 }
-    );
+    return NextResponse.json(data, { status: response.status });
   } catch (error: any) {
-    console.error('❌ Verify OTP error:', error);
+    console.error('❌ Proxy OTP verify error:', error);
     return NextResponse.json(
-      { success: false, message: 'Verification failed' },
+      { success: false, message: error.message || 'Verification failed' },
       { status: 500 }
     );
   }
