@@ -9,8 +9,7 @@ Changes from original:
 
 from typing import List, Dict, Any, Optional
 from datetime import datetime
-from qdrant_client import QdrantClient
-from qdrant_client.http import models as qdrant_models
+import asyncio
 import openai
 import json
 import logging
@@ -18,9 +17,9 @@ import logging
 from app.config import get_settings
 from app.schemas.query import ParsedIntent
 from app.services.scoring_service import ScoringService
-from app.services.local_embedding_service import LocalEmbeddingService
 from app.services.external_api_service import ExternalAPIService
-from app.services.inventory_scrape_service import get_inventory_service
+from MongoDB.connection import both as mongo_search, save_products_batch
+from MongoDB.formated_output import get_product_data
 
 settings = get_settings()
 
@@ -38,46 +37,23 @@ if not logger.handlers:
 
 class RAGService:
     """
-    Simplified RAG Service for product recommendations.
-    
+    RAG Service for product recommendations.
+
     Pipeline:
-    1. Embed user query using local embeddings
-    2. Similarity search on Qdrant vector database
-    3. Apply filters (budget, category) from parsed intent
-    4. Score and rank results
-    5. Generate LLM summary (optional)
+    1. Hybrid search (lexical + vector) on MongoDB Atlas
+    2. Apply in-memory filters (budget, category) from parsed intent
+    3. Score and rank results
+    4. Generate LLM summary (optional)
     """
-    
-    # Minimum similarity score to consider a result relevant
-    SIMILARITY_THRESHOLD = 0.3
-    
+
     # Minimum products before triggering external search
     MIN_PRODUCTS_THRESHOLD = 3
-    
-    # Collection name in Qdrant
-    COLLECTION_NAME = "inventory_products"
-    
+
     def __init__(self):
-        self.qdrant_client = None
         self.gemini_client = None
         self.openai_client = None
         self.scoring_service = ScoringService()
-        self.embedding_service = LocalEmbeddingService()
         self.external_api_service = ExternalAPIService()
-        
-        # Initialize Qdrant client
-        if settings.qdrant_path:
-            try:
-                self.qdrant_client = QdrantClient(path=settings.qdrant_path)
-                logger.info(f"✅ Qdrant connected (local: {settings.qdrant_path})")
-            except Exception as e:
-                logger.error(f"Qdrant init error: {e}")
-        elif settings.qdrant_url:
-            try:
-                self.qdrant_client = QdrantClient(url=settings.qdrant_url)
-                logger.info(f"✅ Qdrant connected (url: {settings.qdrant_url})")
-            except Exception as e:
-                logger.error(f"Qdrant init error: {e}")
         
         # Initialize LLM client
         self.model_name = "gpt-4o-mini"  # Default fallback
@@ -118,84 +94,72 @@ class RAGService:
         offset: int = 0,
     ) -> Dict[str, Any]:
         """
-        Search for products using direct similarity search.
-        
+        Search for products using MongoDB hybrid search (lexical + vector RRF).
+
         Pipeline:
-        1. Embed query
-        2. Search Qdrant with filters
+        1. Hybrid search on MongoDB Atlas
+        2. Apply in-memory budget/category filters
         3. Score results
         4. Return top matches
         """
         logger.info("=" * 50)
-        logger.info(f"🔍 SEARCH: '{query}'")
+        logger.info(f"SEARCH: '{query}'")
         logger.info(f"   Intent: category={parsed_intent.category}, budget=${parsed_intent.budget_max or '∞'}")
-        
+
         products = []
         data_source = "database"
-        
-        # Step 1: Generate query embedding
-        query_embedding = await self.embedding_service.embed_query(query)
-        
-        if query_embedding is None:
-            logger.error("Failed to generate query embedding")
-            return self._empty_response()
-        
-        logger.info(f"   ✅ Query embedded (dim={len(query_embedding)})")
-        
-        # Step 2: Search Qdrant with filters
-        if self.qdrant_client:
-            try:
-                products = await self._vector_search(
-                    embedding=query_embedding,
-                    intent=parsed_intent,
-                    limit=max_results * 3,  # Get extra for filtering
-                    offset=offset,
-                )
-                logger.info(f"   ✅ Vector search returned {len(products)} results")
-            except Exception as e:
-                logger.error(f"   ❌ Vector search error: {e}")
-        
-        # Step 3: If insufficient results, trigger external search
+
+        # Step 1: Hybrid search on MongoDB
+        try:
+            products = await self._hybrid_search(
+                query=query,
+                intent=parsed_intent,
+                limit=max_results * 3,
+            )
+            logger.info(f"   Hybrid search returned {len(products)} results")
+        except Exception as e:
+            logger.error(f"   Hybrid search error: {e}")
+
+        # Step 2: If insufficient results, trigger external search
         if len(products) < self.MIN_PRODUCTS_THRESHOLD:
-            logger.warning(f"   ⚠️ Only {len(products)} products found (min: {self.MIN_PRODUCTS_THRESHOLD})")
-            logger.info("   🔄 Triggering external search...")
-            
+            logger.warning(f"   Only {len(products)} products found (min: {self.MIN_PRODUCTS_THRESHOLD})")
+            logger.info("   Triggering external search...")
+
             try:
                 external_products = await self._search_and_index_products(
                     query=query,
                     intent=parsed_intent,
                     max_products=max_results * 2,
                 )
-                
+
                 if external_products:
-                    # Merge with existing products (if any)
                     products.extend(external_products)
                     data_source = "external_search"
-                    logger.info(f"   ✅ Added {len(external_products)} products from external search")
+                    logger.info(f"   Added {len(external_products)} products from external search")
             except Exception as e:
-                logger.error(f"   ❌ External search failed: {e}")
-        
+                logger.error(f"   External search failed: {e}")
+
         if not products:
-            logger.warning("   ⚠️ No products found anywhere")
+            logger.warning("   No products found anywhere")
             return self._empty_response("No products found. Try a different search term.")
-        
-        # Step 4: Score and rank products
+
+        # Step 3: Score and rank products
         scored_products = self.scoring_service.score_products(
             products=products,
             intent=parsed_intent,
         )
-        
+
         # Sort by final score
         scored_products.sort(
             key=lambda x: x.get("scores", {}).get("final_score", 0),
             reverse=True
         )
-        
+
         # Take top results
         top_products = scored_products[:max_results]
-        
-        logger.info(f"   ✅ Returning {len(top_products)} products")
-        
+
+        logger.info(f"   Returning {len(top_products)} products")
+
         return {
             "products": top_products,
             "total_found": len(scored_products),
@@ -204,79 +168,65 @@ class RAGService:
             "disclaimer": None,
         }
 
-    async def _vector_search(
+    async def _hybrid_search(
         self,
-        embedding: List[float],
+        query: str,
         intent: ParsedIntent,
         limit: int = 30,
-        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         """
-        Perform similarity search on Qdrant vector database.
+        Perform hybrid (lexical + vector) search via MongoDB Atlas RRF.
+        Translates both() output to the flat product dicts expected by scoring_service.
         """
-        if not self.qdrant_client:
-            return []
-        
-        # Build filter conditions
-        filter_conditions = []
-        
-        # Category filter (use text match for flexibility)
-        if intent.category:
-            filter_conditions.append(
-                qdrant_models.FieldCondition(
-                    key="category",
-                    match=qdrant_models.MatchValue(value=intent.category),
-                )
-            )
-        
-        # Budget filter (max price)
-        if intent.budget_max:
-            filter_conditions.append(
-                qdrant_models.FieldCondition(
-                    key="price",
-                    range=qdrant_models.Range(lte=intent.budget_max),
-                )
-            )
-        
-        # Budget filter (min price)
-        if intent.budget_min:
-            filter_conditions.append(
-                qdrant_models.FieldCondition(
-                    key="price",
-                    range=qdrant_models.Range(gte=intent.budget_min),
-                )
-            )
-        
-        # Build search filter
-        search_filter = None
-        if filter_conditions:
-            search_filter = qdrant_models.Filter(must=filter_conditions)
-        
         try:
-            # Perform search
-            results = self.qdrant_client.query_points(
-                collection_name=self.COLLECTION_NAME,
-                query=embedding,
-                query_filter=search_filter,
-                limit=limit,
-                offset=offset,
-                with_payload=True,
-            )
-            
-            # Convert to product dicts
-            products = []
-            for point in results.points:
-                if point.score >= self.SIMILARITY_THRESHOLD:
-                    product = dict(point.payload)
-                    product["similarity_score"] = point.score
-                    product["id"] = str(point.id)
-                    products.append(product)
-            
-            return products
-            
+            loop = asyncio.get_event_loop()
+            raw_results = await loop.run_in_executor(None, mongo_search, query, limit)
         except Exception as e:
-            logger.error(f"Qdrant search error: {e}")
+            logger.error(f"MongoDB hybrid search error: {e}")
             return []
+
+        if not raw_results:
+            return []
+
+        products = []
+        for item in raw_results:
+            doc = item.get("doc", {})
+            price = doc.get("price")
+
+            # Apply budget filters in-memory (MongoDB doesn't pre-filter like Qdrant)
+            if intent.budget_max and price and float(price) > intent.budget_max:
+                continue
+            if intent.budget_min and price and float(price) < intent.budget_min:
+                continue
+
+            # Translate MongoDB field names → flat dict expected by scoring_service
+            flat = {
+                "title": doc.get("title"),
+                "price": doc.get("price"),
+                "currency": doc.get("currency", "USD"),
+                "rating": doc.get("rating"),
+                "image_url": doc.get("image_url"),
+                "affiliate_url": doc.get("affiliate_url"),
+                "source": doc.get("source"),
+                "category": doc.get("category"),
+                "brand": doc.get("brand"),
+                "availability": doc.get("availability"),
+                "return_policy": doc.get("return_policy"),
+                # Translated names (scoring_service uses these)
+                "description": doc.get("product_description", ""),
+                "review_count": doc.get("rating_count"),
+                "specs": doc.get("specs") or {"info": doc.get("info", "")},
+                # Keep MongoDB-native names (for get_product_data() compatibility)
+                "product_description": doc.get("product_description", ""),
+                "rating_count": doc.get("rating_count"),
+                "info": doc.get("info", ""),
+                # Search metadata
+                "similarity_score": item.get("score", 0.0),
+                "id": str(doc.get("_id", "")),
+            }
+            products.append(flat)
+
+        return products
 
     async def _search_and_index_products(
         self,
@@ -285,49 +235,38 @@ class RAGService:
         max_products: int = 10,
     ) -> List[Dict[str, Any]]:
         """
-        Search external APIs for products, embed them, and store in database.
-        
-        This is triggered when local database has fewer than MIN_PRODUCTS_THRESHOLD results.
-        
-        Returns:
-            List of products with similarity scores added
+        Search external APIs for products and store them in MongoDB.
+
+        Triggered when MongoDB has fewer than MIN_PRODUCTS_THRESHOLD results.
         """
-        logger.info(f"   🌐 Searching external APIs for: '{query}'")
-        
-        # Step 1: Search external APIs
+        logger.info(f"   Searching external APIs for: '{query}'")
+
+        # Search external APIs
         external_products = await self.external_api_service.search_products(
             query=query,
             category=intent.category,
             budget_max=intent.budget_max,
-            platform="amazon",  # Uses Google Shopping via SerpAPI
+            platform="amazon",
         )
-        
+
         if not external_products:
-            logger.warning("   ⚠️ No products found from external APIs")
+            logger.warning("   No products found from external APIs")
             return []
-        
-        logger.info(f"   ✅ Found {len(external_products)} products from external search")
-        
-        # Step 2: Get inventory service and embed/store products
-        inventory_service = get_inventory_service()
-        
-        # Generate embeddings
-        product_embeddings = await inventory_service.embed_products(external_products)
-        
-        if not product_embeddings:
-            logger.warning("   ⚠️ Failed to generate embeddings")
-            return external_products[:max_products]
-        
-        # Store in both databases
-        await inventory_service.store_in_database(external_products)
-        await inventory_service.store_in_vector_db(product_embeddings)
-        
-        logger.info(f"   ✅ Indexed {len(product_embeddings)} new products to database")
-        
-        # Add similarity scores (default high since they're fresh search results)
+
+        logger.info(f"   Found {len(external_products)} products from external search")
+
+        # Save to MongoDB (embeddings generated automatically in batch)
+        try:
+            loop = asyncio.get_event_loop()
+            saved = await loop.run_in_executor(None, save_products_batch, external_products)
+            logger.info(f"   Indexed {saved} new products to MongoDB")
+        except Exception as e:
+            logger.error(f"   Failed to index products to MongoDB: {e}")
+
+        # Add similarity scores (high since they're fresh search results)
         for product in external_products:
-            product["similarity_score"] = 0.85  # High score for direct search results
-        
+            product["similarity_score"] = 0.85
+
         return external_products[:max_products]
 
     async def get_recommendations(
@@ -372,12 +311,10 @@ class RAGService:
         if not self.gemini_client and not self.openai_client:
             yield self._generate_fallback_summary(products)
             return
-        
-        # Build concise product context
-        product_context = "\n".join([
-            f"- {p.get('title', 'Unknown')} (${p.get('price', 0)}, {p.get('source', 'Unknown')})"
-            for p in products[:5]
-        ])
+
+        # Build rich product context using get_product_data()
+        products_wrapped = [{"doc": p} for p in products[:5]]
+        product_context = get_product_data(products_wrapped)
         
         prompt = f"""You are a helpful shopping assistant. The user searched for: "{query}"
 
@@ -423,11 +360,10 @@ Give a brief (2-3 sentences) helpful response about these options. Mention the b
         """
         if not self.gemini_client and not self.openai_client:
             return self._generate_fallback_summary(products)
-        
-        product_context = "\n".join([
-            f"- {p.get('title', 'Unknown')} (${p.get('price', 0)})"
-            for p in products[:5]
-        ])
+
+        # Build rich product context using get_product_data()
+        products_wrapped = [{"doc": p} for p in products[:5]]
+        product_context = get_product_data(products_wrapped)
         
         prompt = f"""User searched for: "{query}"
 Products found:
