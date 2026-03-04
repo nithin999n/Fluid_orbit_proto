@@ -125,45 +125,18 @@ async def stream_query_products(
     # parsed_intent = await query_service.parse_intent(request.query)
     
     async def event_generator():
-        # Update status
-        if request.history:
-            yield "event: status\ndata: Understanding context...\n\n"
-            
-        history_dicts = [h.model_dump() for h in request.history]
-        refined_query = await rag_service.refine_query(request.query, history_dicts)
+        import json
         
-        logger.info(f"   Refined query: '{refined_query}'")
+        yield "event: status\ndata: Searching products...\n\n"
         
-        # Parse intent from refined query
-        parsed_intent = await query_service.parse_intent(refined_query)
+        # Parse intent directly from query (no LLM refinement)
+        parsed_intent = await query_service.parse_intent(request.query)
         
         logger.info(f"   Parsed intent: category={parsed_intent.category}, budget={parsed_intent.budget_max}")
         
-        # Check if we need more information from the user
-        from app.services.intent_parser_service import intent_parser_service
-        import json
-        
-        clarification_check = intent_parser_service.analyze_query(
-            query=request.query,
-            parsed_intent=parsed_intent.model_dump(),
-        )
-        
-        if clarification_check.needs_clarification:
-            # Send clarification event with widget definitions
-            clarification_data = {
-                "message": clarification_check.message,
-                "widgets": [w.model_dump() for w in clarification_check.widgets],
-                "parsed_so_far": clarification_check.parsed_so_far,
-            }
-            yield f"event: clarification\ndata: {json.dumps(clarification_data)}\n\n"
-            yield "event: done\ndata: [DONE]\n\n"
-            return
-        
-        yield "event: status\ndata: Searching options...\n\n"
-
-        # 1. Search Products (Wait for full retrieval)
+        # Search products using vector similarity
         search_result = await rag_service.search_products(
-            query=refined_query,
+            query=request.query,
             parsed_intent=parsed_intent,
             max_results=request.max_results,
             offset=request.offset,
@@ -171,9 +144,7 @@ async def stream_query_products(
         products = search_result["products"]
         total_found = search_result.get("total_found", 0)
         
-        # 2. Send Products Event
         # Convert datetime/decimal objects to string for JSON serialization
-        import json
         from datetime import datetime
         from decimal import Decimal
         
@@ -182,7 +153,7 @@ async def stream_query_products(
                 return obj.isoformat()
             if isinstance(obj, Decimal):
                 return float(obj)
-            raise TypeError (f"Type {type(obj)} not serializable")
+            raise TypeError(f"Type {type(obj)} not serializable")
 
         # Yield products immediately
         yield f"event: products\ndata: {json.dumps(products, default=json_serial)}\n\n"

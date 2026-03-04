@@ -302,29 +302,18 @@ def setup_scheduler(run_on_start: bool = False):
     """
     scheduler = get_scheduler()
 
-    # Add electronics scraping job - runs every 6 hours
-    scheduler.add_job(
-        run_electronics_scrape_job,
-        trigger=IntervalTrigger(hours=6),
-        id="electronics_scrape",
-        name="Electronics Product Scraping",
-        replace_existing=True,
-        max_instances=1,  # Prevent overlapping runs
-    )
-    
     # Add inventory (fashion retailers) scraping job - runs every 4 hours
     from app.services.inventory_scrape_service import run_inventory_scrape_job
     scheduler.add_job(
         run_inventory_scrape_job,
         trigger=IntervalTrigger(hours=4),
         id="inventory_scrape",
-        name="Fashion Inventory Scraping (35+ Retailers)",
+        name="Fashion Inventory Scraping",
         replace_existing=True,
         max_instances=1,
     )
 
     logger.info("📅 Scheduler configured:")
-    logger.info("   - Job: Electronics Product Scraping (every 6 hours)")
     logger.info("   - Job: Fashion Inventory Scraping (every 4 hours)")
     logger.info("   - Next run: Based on interval (unless run_on_start=True)")
 

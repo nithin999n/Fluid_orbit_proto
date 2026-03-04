@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379"
     qdrant_url: Optional[str] = None
     qdrant_path: Optional[str] = "./qdrant_data"
+
+    # MongoDB
+    mongodb_uri: Optional[str] = None
+    mongodb_database: str = "shopping"
+    mongodb_collection: str = "testing"
     
     # Authentication
     jwt_secret: str = "dev-secret-change-in-production"

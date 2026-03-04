@@ -12,6 +12,7 @@ alembic
 psycopg2-binary
 aiosqlite
 greenlet
+pymongo
 
 # Authentication
 python-jose[cryptography]
@@ -27,7 +28,7 @@ aiohttp
 redis
 
 # Vector DB
-qdrant-client
+# qdrant-client  # removed: replaced by MongoDB Atlas vector search
 
 # AI/LLM
 openai
